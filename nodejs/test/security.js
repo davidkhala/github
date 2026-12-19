@@ -16,7 +16,7 @@ describe('codeScan', function () {
         const repo = 'ci-cd-utils'
         const data = await api.listForRepo(org, repo)
         fs.writeFileSync('test/artifacts/codeScan.json', JSONReadable(data))
-        fs.writeFileSync('test/artifacts/codeScan.csv', ToFile(data.map(CodeScan.flatten)))
+        fs.writeFileSync('test/artifacts/codeScan.csv', ToFile({data: data.map(CodeScan.flatten)}))
 
     })
 
@@ -35,7 +35,7 @@ describe('secretScans', function () {
         const repo = 'ci-cd-utils'
         const data = await api.listForRepo(org, repo)
         fs.writeFileSync('test/artifacts/secretScan.json', JSONReadable(data))
-        fs.writeFileSync('test/artifacts/secretScan.csv', ToFile(data.map(SecretScan.flatten)))
+        fs.writeFileSync('test/artifacts/secretScan.csv', ToFile({data: data.map(SecretScan.flatten)}))
     })
     it('disable/enable for one', async ()=>{
         const repo = 'ci-cd-utils'
@@ -67,7 +67,7 @@ describe('Dependabot', function () {
         const repo = 'ci-cd-utils'
         const data = await api.listForRepo(org, repo)
         fs.writeFileSync('test/artifacts/dependabot.json', JSONReadable(data))
-        fs.writeFileSync('test/artifacts/dependabot.csv', ToFile(data.map(Dependabot.flatten)))
+        fs.writeFileSync('test/artifacts/dependabot.csv', ToFile({data: data.map(Dependabot.flatten)}))
     })
     it('list for org', async () => {
         const org = 'stage4fish'
