@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GitHub Stars Housekeeper</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <header class="topbar">
+        <div class="topbar-left">
+            <div class="brand">
+                <svg class="brand-icon" viewBox="0 0 16 16" width="22" height="22" fill="currentColor" aria-hidden="true">
+                    <path d="M8 .25a.75.75 0 0 1 .673.418l1.882 3.815 4.21.612a.75.75 0 0 1 .416 1.279l-3.046 2.97.719 4.192a.751.751 0 0 1-1.088.791L8 12.347l-3.766 1.98a.75.75 0 0 1-1.088-.79l.72-4.194L.818 6.374a.75.75 0 0 1 .416-1.28l4.21-.611L7.327.668A.75.75 0 0 1 8 .25Z"></path>
+                </svg>
+                <h1>GitHub Stars Housekeeper</h1>
+            </div>
+            <span id="active-mode-pill" class="pill pill-muted hidden">Not loaded</span>
+            <span id="rate-limit-badge" class="pill pill-subtle hidden" title="GitHub API Rate Limit"></span>
+        </div>
+        <div class="topbar-actions">
+            <button id="refresh-btn" class="btn btn-secondary" type="button" disabled title="Force refresh from GitHub">
+                Refresh
+            </button>
+            <div class="export-group">
+                <button id="export-csv-btn" class="btn btn-secondary" type="button" disabled>Export CSV</button>
+                <button id="export-json-btn" class="btn btn-secondary" type="button" disabled>Export JSON</button>
+            </div>
+            <button id="theme-toggle-btn" class="btn btn-icon" type="button" aria-label="Toggle color theme" title="Toggle Dark/Light Theme">
+                <span id="theme-icon">☀️</span>
+            </button>
+        </div>
+    </header>
+
+    <main class="container">
+        <section class="source-bar card" aria-label="Data source">
+            <div class="source-tabs" role="tablist">
+                <button id="tab-server-token" class="tab-btn hidden" type="button" role="tab" data-source="server">
+                    Server GITHUB_TOKEN
+                </button>
+                <button id="tab-pat" class="tab-btn" type="button" role="tab" data-source="pat">
+                    Personal Access Token
+                </button>
+                <button id="tab-username" class="tab-btn" type="button" role="tab" data-source="username">
+                    Public Username
+                </button>
+            </div>
+
+            <form id="source-form" class="source-form">
+                <div id="panel-server" class="source-panel hidden">
+                    <span class="source-hint">Using server <code>GITHUB_TOKEN</code> environment variable (read &amp; unstar enabled).</span>
+                    <button id="load-server-btn" class="btn btn-primary" type="submit">Load My Stars</button>
+                </div>
+
+                <div id="panel-pat" class="source-panel hidden">
+                    <div class="input-with-toggle">
+                        <input id="pat-input" type="password" placeholder="ghp_... or github_pat_... (kept in browser memory only)" autocomplete="off" spellcheck="false">
+                        <button id="pat-visibility-btn" class="btn btn-ghost btn-sm" type="button">Show</button>
+                    </div>
+                    <button id="load-pat-btn" class="btn btn-primary" type="submit">Load My Stars</button>
+                </div>
+
+                <div id="panel-username" class="source-panel hidden">
+                    <input id="username-input" type="text" placeholder="GitHub username (e.g. davidkhala)" autocomplete="off" spellcheck="false">
+                    <button id="load-username-btn" class="btn btn-primary" type="submit">Lookup Stars (Read-only)</button>
+                </div>
+            </form>
+        </section>
+
+        <div id="error-banner" class="alert alert-error hidden" role="alert">
+            <span id="error-message"></span>
+            <button id="error-dismiss-btn" class="btn btn-ghost btn-sm" type="button">Dismiss</button>
+        </div>
+
+        <section id="kpi-strip" class="kpi-strip hidden" aria-label="Summary metrics">
+            <button class="kpi-card active" type="button" data-kpi="all">
+                <span class="kpi-label">Total Starred Repos</span>
+                <span id="kpi-total-repos" class="kpi-value">0</span>
+                <span id="kpi-total-owners" class="kpi-sub">0 owners</span>
+            </button>
+            <button class="kpi-card" type="button" data-kpi="users">
+                <span class="kpi-label">Users</span>
+                <span id="kpi-users" class="kpi-value">0</span>
+                <span class="kpi-sub">Individual accounts</span>
+            </button>
+            <button class="kpi-card" type="button" data-kpi="orgs">
+                <span class="kpi-label">Organizations / Teams</span>
+                <span id="kpi-orgs" class="kpi-value">0</span>
+                <span class="kpi-sub">Org accounts</span>
+            </button>
+            <button class="kpi-card" type="button" data-kpi="archived">
+                <span class="kpi-label">Archived Repos</span>
+                <span id="kpi-archived" class="kpi-value kpi-warn">0</span>
+                <span class="kpi-sub">Housekeeping candidates</span>
+            </button>
+            <button class="kpi-card" type="button" data-kpi="stale">
+                <span class="kpi-label">Stale Repos (&gt;1y)</span>
+                <span id="kpi-stale" class="kpi-value kpi-warn">0</span>
+                <span class="kpi-sub">No push in 365+ days</span>
+            </button>
+        </section>
+
+        <section id="toolbar" class="toolbar card hidden" aria-label="Filter and sort">
+            <div class="toolbar-row">
+                <div class="search-box">
+                    <input id="search-input" type="search" placeholder="Filter by user/org, repo, description, topic, or language...">
+                </div>
+                <select id="owner-type-filter" aria-label="Owner type filter">
+                    <option value="all">All Owners</option>
+                    <option value="User">Users Only</option>
+                    <option value="Organization">Organizations Only</option>
+                </select>
+                <select id="housekeeping-filter" aria-label="Housekeeping filter">
+                    <option value="all">All Repos</option>
+                    <option value="multi">Multi-star Owners (2+)</option>
+                    <option value="single">Single-star Owners (1)</option>
+                    <option value="archived">Archived Only</option>
+                    <option value="stale">Stale (&gt;1y) Only</option>
+                    <option value="fork">Forks Only</option>
+                </select>
+                <select id="language-filter" aria-label="Language filter">
+                    <option value="all">All Languages</option>
+                </select>
+                <select id="sort-select" aria-label="Sort order">
+                    <option value="most-repos">Most Starred Repos</option>
+                    <option value="recent-starred">Recently Starred</option>
+                    <option value="oldest-starred">Oldest Starred</option>
+                    <option value="stalest-activity">Stalest Activity</option>
+                    <option value="owner-az">Owner Name A–Z</option>
+                </select>
+            </div>
+            <div class="toolbar-row toolbar-secondary">
+                <div class="view-toggle" role="group" aria-label="View mode">
+                    <button id="view-grouped-btn" class="btn btn-sm active" type="button">Grouped by User/Org</button>
+                    <button id="view-flat-btn" class="btn btn-sm" type="button">Flat Repo List</button>
+                </div>
+                <div class="toolbar-meta">
+                    <span id="results-count" class="muted"></span>
+                    <button id="toggle-expand-btn" class="btn btn-secondary btn-sm" type="button">Expand All</button>
+                </div>
+            </div>
+        </section>
+
+        <section id="content-area" class="content-area">
+            <div id="onboarding-state" class="empty-state card">
+                <h2>Inspect &amp; Housekeep Your Starred GitHub Users and Organizations</h2>
+                <p>Select a source above to load your starred repositories grouped by owner (Users and Organizations/Teams), identify archived or stale repositories, and unstar in bulk.</p>
+            </div>
+
+            <div id="loading-state" class="loading-state hidden" aria-live="polite">
+                <div class="skeleton-card"></div>
+                <div class="skeleton-card"></div>
+                <div class="skeleton-card"></div>
+            </div>
+
+            <div id="no-results-state" class="empty-state card hidden">
+                <h3>No matching repositories</h3>
+                <p>Try clearing your search query or adjusting the housekeeping filters.</p>
+                <button id="reset-filters-btn" class="btn btn-secondary" type="button">Reset Filters</button>
+            </div>
+
+            <div id="owners-list" class="owners-list hidden"></div>
+            <div id="flat-list" class="flat-list card hidden"></div>
+        </section>
+    </main>
+
+    <div id="bulk-bar" class="bulk-bar hidden" aria-live="polite">
+        <div class="bulk-bar-inner">
+            <span id="bulk-selection-summary"><strong>0</strong> repos selected</span>
+            <div class="bulk-bar-actions">
+                <button id="select-visible-btn" class="btn btn-secondary btn-sm" type="button">Select Visible</button>
+                <button id="clear-selection-btn" class="btn btn-ghost btn-sm" type="button">Clear</button>
+                <button id="bulk-unstar-btn" class="btn btn-danger btn-sm" type="button">Unstar Selected</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <div class="modal card">
+            <div class="modal-header">
+                <h3 id="modal-title">Confirm Unstar</h3>
+                <button id="modal-close-btn" class="btn btn-ghost btn-sm" type="button" aria-label="Close">✕</button>
+            </div>
+            <p id="modal-description" class="modal-desc"></p>
+            <ul id="modal-repo-list" class="modal-repo-list"></ul>
+            <div class="modal-footer">
+                <button id="modal-cancel-btn" class="btn btn-secondary" type="button">Cancel</button>
+                <button id="modal-confirm-btn" class="btn btn-danger" type="button">Confirm Unstar</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+    <script type="module" src="app.js"></script>
+</body>
+</html>
