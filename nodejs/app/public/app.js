@@ -1,3 +1,7 @@
+import { createDirectGitHubClient } from "./github-client.js";
+
+const SESSION_PAT_KEY = "stars-pat";
+
 const LANGUAGE_COLORS = {
     JavaScript: "#f1e05a",
     TypeScript: "#3178c6",
@@ -20,7 +24,10 @@ const LANGUAGE_COLORS = {
     Dockerfile: "#384d54"
 };
 
+const directClient = createDirectGitHubClient();
+
 const state = {
+    backendAvailable: false,
     hasServerToken: false,
     sourceMode: "username", // "server" | "pat" | "username"
     pat: "",
@@ -42,6 +49,7 @@ const state = {
 
 const els = {
     activeModePill: document.getElementById("active-mode-pill"),
+    runtimeModeBadge: document.getElementById("runtime-mode-badge"),
     rateLimitBadge: document.getElementById("rate-limit-badge"),
     refreshBtn: document.getElementById("refresh-btn"),
     exportCsvBtn: document.getElementById("export-csv-btn"),
@@ -58,6 +66,7 @@ const els = {
     sourceForm: document.getElementById("source-form"),
     patInput: document.getElementById("pat-input"),
     patVisibilityBtn: document.getElementById("pat-visibility-btn"),
+    patRememberSession: document.getElementById("pat-remember-session"),
     usernameInput: document.getElementById("username-input"),
 
     errorBanner: document.getElementById("error-banner"),
@@ -200,6 +209,25 @@ function authHeaders() {
     return headers;
 }
 
+function syncSessionPatStorage() {
+    const pat = els.patInput.value.trim();
+    if (els.patRememberSession.checked && pat) {
+        sessionStorage.setItem(SESSION_PAT_KEY, pat);
+    } else {
+        sessionStorage.removeItem(SESSION_PAT_KEY);
+    }
+}
+
+function syncUrlUsername(username) {
+    const url = new URL(window.location.href);
+    if (username) {
+        url.searchParams.set("user", username);
+    } else {
+        url.searchParams.delete("user");
+    }
+    window.history.replaceState(null, "", url.toString());
+}
+
 async function fetchStars({ refresh = false } = {}) {
     hideError();
     els.onboardingState.classList.add("hidden");
@@ -219,6 +247,7 @@ async function fetchStars({ refresh = false } = {}) {
         }
         state.username = user;
         params.set("username", user);
+        syncUrlUsername(user);
     } else if (state.sourceMode === "pat") {
         const pat = els.patInput.value.trim();
         if (!pat) {
@@ -228,6 +257,10 @@ async function fetchStars({ refresh = false } = {}) {
             return;
         }
         state.pat = pat;
+        syncSessionPatStorage();
+        syncUrlUsername("");
+    } else {
+        syncUrlUsername("");
     }
 
     if (refresh) {
@@ -235,13 +268,22 @@ async function fetchStars({ refresh = false } = {}) {
     }
 
     try {
-        const qs = params.toString();
-        const res = await fetch(`/api/stars${qs ? `?${qs}` : ""}`, {
-            headers: authHeaders()
-        });
-        const data = await res.json();
-        if (!res.ok) {
-            throw new Error(data.error || `Request failed (${res.status})`);
+        let data;
+        if (state.backendAvailable) {
+            const qs = params.toString();
+            const res = await fetch(`api/stars${qs ? `?${qs}` : ""}`, {
+                headers: authHeaders()
+            });
+            data = await res.json();
+            if (!res.ok) {
+                throw new Error(data.error || `Request failed (${res.status})`);
+            }
+        } else {
+            data = await directClient.fetchStars({
+                token: state.sourceMode === "pat" ? state.pat : "",
+                username: state.sourceMode === "username" ? state.username : "",
+                refresh
+            });
         }
         state.rawData = data;
         state.selectedRepos.clear();
@@ -645,16 +687,28 @@ function restoreRepoLocally(ownerSnapshot, repo) {
 }
 
 async function handleSingleUnstar(ownerLogin, repoName) {
-    const res = await fetch(
-        `/api/stars/${encodeURIComponent(ownerLogin)}/${encodeURIComponent(repoName)}`,
-        {
-            method: "DELETE",
-            headers: authHeaders()
+    try {
+        if (state.backendAvailable) {
+            const res = await fetch(
+                `api/stars/${encodeURIComponent(ownerLogin)}/${encodeURIComponent(repoName)}`,
+                {
+                    method: "DELETE",
+                    headers: authHeaders()
+                }
+            );
+            const data = await res.json();
+            if (!res.ok) {
+                throw new Error(data.error || "Failed to unstar repository.");
+            }
+        } else {
+            await directClient.unstar({
+                token: state.pat,
+                owner: ownerLogin,
+                repo: repoName
+            });
         }
-    );
-    const data = await res.json();
-    if (!res.ok) {
-        showToast(data.error || "Failed to unstar repository.", { type: "error" });
+    } catch (err) {
+        showToast(err.message || "Failed to unstar repository.", { type: "error" });
         return;
     }
 
@@ -664,22 +718,33 @@ async function handleSingleUnstar(ownerLogin, repoName) {
     showToast(`Unstarred ${ownerLogin}/${repoName}`, {
         actionLabel: "Undo",
         onAction: async () => {
-            const undoRes = await fetch(
-                `/api/stars/${encodeURIComponent(ownerLogin)}/${encodeURIComponent(repoName)}`,
-                {
-                    method: "PUT",
-                    headers: authHeaders()
+            try {
+                if (state.backendAvailable) {
+                    const undoRes = await fetch(
+                        `api/stars/${encodeURIComponent(ownerLogin)}/${encodeURIComponent(repoName)}`,
+                        {
+                            method: "PUT",
+                            headers: authHeaders()
+                        }
+                    );
+                    if (!undoRes.ok) {
+                        const err = await undoRes.json().catch(() => ({}));
+                        throw new Error(err.error || "Failed to re-star.");
+                    }
+                } else {
+                    await directClient.star({
+                        token: state.pat,
+                        owner: ownerLogin,
+                        repo: repoName
+                    });
                 }
-            );
-            if (!undoRes.ok) {
-                const err = await undoRes.json().catch(() => ({}));
-                showToast(err.error || "Failed to re-star.", { type: "error" });
-                return;
+                if (removed) {
+                    restoreRepoLocally(removed.ownerSnapshot, removed.repo);
+                }
+                showToast(`Re-starred ${ownerLogin}/${repoName}`);
+            } catch (err) {
+                showToast(err.message || "Failed to re-star.", { type: "error" });
             }
-            if (removed) {
-                restoreRepoLocally(removed.ownerSnapshot, removed.repo);
-            }
-            showToast(`Re-starred ${ownerLogin}/${repoName}`);
         }
     });
 }
@@ -705,17 +770,25 @@ async function executeBulkUnstar() {
     els.modalConfirmBtn.disabled = true;
 
     try {
-        const res = await fetch("/api/stars/bulk-unstar", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                ...authHeaders()
-            },
-            body: JSON.stringify({ repos })
-        });
-        const data = await res.json();
-        if (!res.ok) {
-            throw new Error(data.error || "Bulk unstar failed");
+        let data;
+        if (state.backendAvailable) {
+            const res = await fetch("api/stars/bulk-unstar", {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    ...authHeaders()
+                },
+                body: JSON.stringify({ repos })
+            });
+            data = await res.json();
+            if (!res.ok) {
+                throw new Error(data.error || "Bulk unstar failed");
+            }
+        } else {
+            data = await directClient.bulkUnstar({
+                token: state.pat,
+                repos
+            });
         }
 
         for (const item of data.unstarred || []) {
@@ -845,6 +918,14 @@ function attachEvents() {
         const isPassword = els.patInput.type === "password";
         els.patInput.type = isPassword ? "text" : "password";
         els.patVisibilityBtn.textContent = isPassword ? "Hide" : "Show";
+    });
+
+    els.patRememberSession.addEventListener("change", syncSessionPatStorage);
+    els.patInput.addEventListener("input", () => {
+        state.pat = els.patInput.value.trim();
+        if (els.patRememberSession.checked) {
+            syncSessionPatStorage();
+        }
     });
 
     els.sourceForm.addEventListener("submit", (e) => {
@@ -1047,18 +1128,45 @@ async function init() {
     initTheme();
     attachEvents();
 
+    const savedSessionPat = sessionStorage.getItem(SESSION_PAT_KEY) || "";
+    if (savedSessionPat) {
+        els.patInput.value = savedSessionPat;
+        els.patRememberSession.checked = true;
+        state.pat = savedSessionPat;
+    }
+
     try {
-        const res = await fetch("/api/config");
-        const cfg = await res.json();
-        state.hasServerToken = Boolean(cfg.hasServerToken);
-        if (state.hasServerToken) {
-            els.tabServer.classList.remove("hidden");
-            setSourceMode("server");
-            await fetchStars();
-        } else {
-            setSourceMode("username");
+        const res = await fetch("api/config");
+        const contentType = res.headers.get("content-type") || "";
+        if (res.ok && contentType.includes("application/json")) {
+            const cfg = await res.json();
+            state.backendAvailable = true;
+            state.hasServerToken = Boolean(cfg.hasServerToken);
         }
     } catch {
+        state.backendAvailable = false;
+    }
+
+    if (!state.backendAvailable) {
+        els.runtimeModeBadge.classList.remove("hidden");
+    }
+
+    const queryUser = new URLSearchParams(window.location.search).get("user")?.trim() || "";
+    if (queryUser) {
+        setSourceMode("username");
+        els.usernameInput.value = queryUser;
+        await fetchStars();
+        return;
+    }
+
+    if (state.backendAvailable && state.hasServerToken) {
+        els.tabServer.classList.remove("hidden");
+        setSourceMode("server");
+        await fetchStars();
+    } else if (savedSessionPat) {
+        setSourceMode("pat");
+        await fetchStars();
+    } else {
         setSourceMode("username");
     }
 }

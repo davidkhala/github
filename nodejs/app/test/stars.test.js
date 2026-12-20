@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { parseLastPage, normalizeStarItem, groupStarsByOwner, StarsAPI } from "../stars.js";
 import { createAppServer } from "../server.js";
+import { createDirectGitHubClient } from "../public/github-client.js";
 
 describe("parseLastPage", () => {
     it("extracts last page number from GitHub Link header", () => {
@@ -389,5 +390,179 @@ describe("HTTP server integration", () => {
         } finally {
             await new Promise((resolve) => server.close(resolve));
         }
+    });
+});
+
+describe("createDirectGitHubClient (static/GitHub Pages mode)", () => {
+    function makeResponse(status, body, headersObj = {}) {
+        const headers = new Headers(headersObj);
+        return new Response(body === null ? null : JSON.stringify(body), {
+            status,
+            headers
+        });
+    }
+
+    it("fetches paginated public user stars, extracts rate limit, caches, and supports refresh", async () => {
+        const calls = [];
+        const fetchImpl = async (url) => {
+            calls.push(url);
+            const u = new URL(url);
+            const page = Number(u.searchParams.get("page") || "1");
+            if (page === 1) {
+                return makeResponse(
+                    200,
+                    [
+                        {
+                            starred_at: "2026-12-01T00:00:00Z",
+                            repo: {
+                                id: 1,
+                                name: "r1",
+                                full_name: "org1/r1",
+                                owner: { id: 10, login: "org1", type: "Organization" }
+                            }
+                        }
+                    ],
+                    {
+                        link: '<https://api.github.com/users/alice/starred?per_page=1&page=2>; rel="last"',
+                        "x-ratelimit-limit": "60",
+                        "x-ratelimit-remaining": "58",
+                        "x-ratelimit-reset": "1700000000"
+                    }
+                );
+            }
+            return makeResponse(
+                200,
+                [
+                    {
+                        starred_at: "2026-11-01T00:00:00Z",
+                        repo: {
+                            id: 2,
+                            name: "r2",
+                            full_name: "alice/r2",
+                            owner: { id: 11, login: "alice", type: "User" }
+                        }
+                    }
+                ],
+                {
+                    "x-ratelimit-limit": "60",
+                    "x-ratelimit-remaining": "57",
+                    "x-ratelimit-reset": "1700000000"
+                }
+            );
+        };
+
+        const client = createDirectGitHubClient({ fetchImpl });
+        const res1 = await client.fetchStars({ username: "alice", perPage: 1, concurrency: 2 });
+        assert.equal(res1.canUnstar, false);
+        assert.equal(res1.cached, false);
+        assert.equal(res1.summary.totalRepos, 2);
+        assert.equal(res1.rateLimit.remaining, 57);
+        assert.equal(calls.length, 2);
+
+        const res2 = await client.fetchStars({ username: "alice", perPage: 1 });
+        assert.equal(res2.cached, true);
+        assert.equal(calls.length, 2);
+
+        const res3 = await client.fetchStars({ username: "alice", perPage: 1, refresh: true });
+        assert.equal(res3.cached, false);
+        assert.equal(calls.length, 4);
+    });
+
+    it("supports authenticated fetch, unstar, star, and bulkUnstar", async () => {
+        const requests = [];
+        const fetchImpl = async (url, init = {}) => {
+            requests.push({ url, method: init.method, auth: init.headers?.Authorization });
+            if (url.endsWith("/user")) {
+                return makeResponse(200, { login: "davidkhala" });
+            }
+            if (url.includes("/user/starred?")) {
+                return makeResponse(200, [
+                    {
+                        starred_at: "2026-12-01T00:00:00Z",
+                        repo: {
+                            id: 1,
+                            name: "repo-a",
+                            full_name: "octo/repo-a",
+                            owner: { id: 10, login: "octo", type: "Organization" }
+                        }
+                    },
+                    {
+                        starred_at: "2026-11-01T00:00:00Z",
+                        repo: {
+                            id: 2,
+                            name: "repo-b",
+                            full_name: "octo/repo-b",
+                            owner: { id: 10, login: "octo", type: "Organization" }
+                        }
+                    },
+                    {
+                        starred_at: "2026-10-01T00:00:00Z",
+                        repo: {
+                            id: 3,
+                            name: "fail-repo",
+                            full_name: "octo/fail-repo",
+                            owner: { id: 10, login: "octo", type: "Organization" }
+                        }
+                    }
+                ]);
+            }
+            if (init.method === "DELETE" && url.endsWith("/octo/fail-repo")) {
+                return makeResponse(403, { message: "Forbidden" });
+            }
+            if (init.method === "DELETE" || init.method === "PUT") {
+                return new Response(null, { status: 204 });
+            }
+            return makeResponse(404, { message: "Not Found" });
+        };
+
+        const client = createDirectGitHubClient({ fetchImpl });
+        const initial = await client.fetchStars({ token: "pat-xyz" });
+        assert.equal(initial.canUnstar, true);
+        assert.equal(initial.targetUser, "davidkhala");
+        assert.equal(initial.summary.totalRepos, 3);
+        assert.equal(requests[0].auth, "Bearer pat-xyz");
+
+        const delRes = await client.unstar({ token: "pat-xyz", owner: "octo", repo: "repo-a" });
+        assert.equal(delRes.action, "unstarred");
+
+        const afterDel = await client.fetchStars({ token: "pat-xyz" });
+        assert.equal(afterDel.cached, true);
+        assert.equal(afterDel.summary.totalRepos, 2);
+
+        const bulkRes = await client.bulkUnstar({
+            token: "pat-xyz",
+            repos: [
+                { owner: "octo", repo: "repo-b" },
+                { owner: "octo", repo: "fail-repo" }
+            ]
+        });
+        assert.equal(bulkRes.unstarred.length, 1);
+        assert.equal(bulkRes.failed.length, 1);
+
+        const afterBulk = await client.fetchStars({ token: "pat-xyz" });
+        assert.equal(afterBulk.summary.totalRepos, 1);
+
+        const starRes = await client.star({ token: "pat-xyz", owner: "octo", repo: "repo-a" });
+        assert.equal(starRes.action, "starred");
+        const afterStar = await client.fetchStars({ token: "pat-xyz" });
+        assert.equal(afterStar.cached, false);
+    });
+
+    it("maps 403 rate-limit exhausted response to HTTP 429 error", async () => {
+        const fetchImpl = async () =>
+            makeResponse(
+                403,
+                { message: "API rate limit exceeded" },
+                {
+                    "x-ratelimit-remaining": "0",
+                    "x-ratelimit-reset": "1700000000"
+                }
+            );
+
+        const client = createDirectGitHubClient({ fetchImpl });
+        await assert.rejects(
+            () => client.fetchStars({ username: "alice" }),
+            (err) => err.status === 429 && /rate limit exceeded/i.test(err.message)
+        );
     });
 });

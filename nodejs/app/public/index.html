@@ -16,6 +16,7 @@
                 <h1>GitHub Stars Housekeeper</h1>
             </div>
             <span id="active-mode-pill" class="pill pill-muted hidden">Not loaded</span>
+            <span id="runtime-mode-badge" class="pill pill-subtle hidden" title="Running without a Node backend; calling api.github.com directly">Direct GitHub API</span>
             <span id="rate-limit-badge" class="pill pill-subtle hidden" title="GitHub API Rate Limit"></span>
         </div>
         <div class="topbar-actions">
@@ -58,6 +59,13 @@
                         <button id="pat-visibility-btn" class="btn btn-ghost btn-sm" type="button">Show</button>
                     </div>
                     <button id="load-pat-btn" class="btn btn-primary" type="submit">Load My Stars</button>
+                    <div class="pat-options">
+                        <label class="checkbox-label">
+                            <input id="pat-remember-session" type="checkbox">
+                            <span>Remember in this tab (sessionStorage)</span>
+                        </label>
+                        <span class="muted">Sent directly to GitHub API; never persisted to disk.</span>
+                    </div>
                 </div>
 
                 <div id="panel-username" class="source-panel hidden">
